@@ -1,0 +1,128 @@
+From 0c8438d297eb8d73d74a52e6f82c35d7acdffe69 Mon Sep 17 00:00:00 2001
+From: FixError <noreply@anthropic.com>
+Date: Thu, 17 Dec 2026 11:49:32 +0000
+Subject: [PATCH] =?UTF-8?q?api:=20GET=20/rules/match=20=E2=80=94=20where?=
+ =?UTF-8?q?=20a=20connection=20to=20a=20host=20would=20go=20(rule=20and=20?=
+ =?UTF-8?q?proxy=20chain)?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ hub/route/rules.go  | 24 ++++++++++++++++++++
+ tunnel/match_api.go | 54 +++++++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 78 insertions(+)
+ create mode 100644 tunnel/match_api.go
+
+diff --git a/hub/route/rules.go b/hub/route/rules.go
+index 04ba15c2..fe2693b6 100644
+--- a/hub/route/rules.go
++++ b/hub/route/rules.go
+@@ -1,6 +1,7 @@
+ package route
+ 
+ import (
++	"strconv"
+ 	"time"
+ 
+ 	"github.com/metacubex/mihomo/constant"
+@@ -14,6 +15,7 @@ import (
+ func ruleRouter() http.Handler {
+ 	r := chi.NewRouter()
+ 	r.Get("/", getRules)
++	r.Get("/match", matchRule)
+ 	if !embedMode { // disallow update/patch rules in embed mode
+ 		r.Patch("/disable", disableRules)
+ 	}
+@@ -72,6 +74,28 @@ func getRules(w http.ResponseWriter, r *http.Request) {
+ 	})
+ }
+ 
++// matchRule answers where a connection to ?host=&port=&network= would go.
++func matchRule(w http.ResponseWriter, r *http.Request) {
++	q := r.URL.Query()
++	host := q.Get("host")
++	if host == "" {
++		render.Status(r, http.StatusBadRequest)
++		render.JSON(w, r, newError("host is required"))
++		return
++	}
++	port := uint16(443)
++	if p, err := strconv.ParseUint(q.Get("port"), 10, 16); err == nil && p > 0 {
++		port = uint16(p)
++	}
++	res, err := tunnel.MatchHost(host, port, q.Get("network"))
++	if err != nil {
++		render.Status(r, http.StatusBadGateway)
++		render.JSON(w, r, newError(err.Error()))
++		return
++	}
++	render.JSON(w, r, res)
++}
++
+ // disableRules disable or enable rules by their indexes.
+ func disableRules(w http.ResponseWriter, r *http.Request) {
+ 	// key: rule index, value: disabled
+diff --git a/tunnel/match_api.go b/tunnel/match_api.go
+new file mode 100644
+index 00000000..b15d3dc5
+--- /dev/null
++++ b/tunnel/match_api.go
+@@ -0,0 +1,54 @@
++package tunnel
++
++import (
++	"net/netip"
++
++	C "github.com/metacubex/mihomo/constant"
++)
++
++// MatchResult is where a connection to a host would go: the first matching
++// rule and the proxy chain from the rule target down to the final outbound.
++type MatchResult struct {
++	Rule    string   `json:"rule"`
++	Payload string   `json:"payload"`
++	Proxy   string   `json:"proxy"`
++	Chains  []string `json:"chains"`
++	IP      string   `json:"ip,omitempty"`
++}
++
++// MatchHost runs the rule matcher for a would-be connection without opening it.
++// FixError: lets the app answer "does this site go through the VPN or directly?".
++func MatchHost(host string, port uint16, network string) (*MatchResult, error) {
++	metadata := &C.Metadata{
++		NetWork: C.TCP,
++		Type:    C.INNER,
++		DstPort: port,
++	}
++	if network == "udp" {
++		metadata.NetWork = C.UDP
++	}
++	if ip, err := netip.ParseAddr(host); err == nil {
++		metadata.DstIP = ip.Unmap()
++	} else {
++		metadata.Host = host
++	}
++	proxy, rule, err := resolveMetadata(metadata)
++	if err != nil {
++		return nil, err
++	}
++	res := &MatchResult{Proxy: proxy.Name(), Rule: "Match"}
++	if rule != nil {
++		res.Rule = rule.RuleType().String()
++		res.Payload = rule.Payload()
++	}
++	for a := proxy; a != nil; a = a.Unwrap(metadata, true) {
++		res.Chains = append(res.Chains, a.Name())
++		if len(res.Chains) > 16 {
++			break
++		}
++	}
++	if metadata.DstIP.IsValid() {
++		res.IP = metadata.DstIP.String()
++	}
++	return res, nil
++}
+-- 
+2.43.0
+
