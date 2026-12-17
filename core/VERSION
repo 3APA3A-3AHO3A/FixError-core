@@ -3,4 +3,4 @@
 PRIZRAK_TAG=v1.19.35-r1
 PRIZRAK_COMMIT=41aae66ab300671046b184becbf4d5e8dbee319a
 # Наш номер сборки поверх тега: растёт, когда меняются только наши правки.
-FIXERROR_REV=1
+FIXERROR_REV=2
